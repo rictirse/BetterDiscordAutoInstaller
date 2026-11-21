@@ -4,7 +4,7 @@
 
 **BetterDiscordAutoInstaller-CS** is a lightweight, high-performance C# rewrite of the original [BetterDiscordAutoInstaller](https://github.com/zwylair/BetterDiscordAutoInstaller/tree/master). Built with .NET 10, it provides a seamless and automated experience for patching and maintaining BetterDiscord across all Discord builds (Stable, PTB, Canary).
 
-It runs on **Windows** and **macOS**. Windows gets the full feature set. macOS support is **experimental**: it keeps BetterDiscord up to date but leaves the injection itself to BetterDiscord, and it has not been tested on a real Mac yet (see [macOS](#macos)).
+It runs on **Windows** and **macOS**. Windows gets the full feature set. macOS support is **experimental**: it injects BetterDiscord into Discord's `discord_desktop_core` module the same way as on Windows, but leaves Discord's own updates to Discord (see [macOS](#macos)).
 
 ### Key Features & Enhancements
 
@@ -73,25 +73,23 @@ The console window closes a few seconds after the startup run. To see what happe
 
 On Windows this tool injects BetterDiscord itself. It also drives Discord's own updates: it restores the stock files first, because Discord's delta updater rejects modified files.
 
-On macOS the tool **does not inject BetterDiscord and does not touch `Discord.app`**. It only:
+On macOS the tool injects BetterDiscord the same way, but leaves Discord's updates to Discord:
 
-* keeps `~/Library/Application Support/BetterDiscord/data/betterdiscord.asar` and the bundled plugin up to date,
-* checks whether BetterDiscord is loaded in each Discord app and tells you if it is not,
-* closes Discord while it replaces those files, then reopens it with `open -a`.
+* It adds one line that loads `betterdiscord.asar` to the top of `~/Library/Application Support/discord/app-<version>/modules/discord_desktop_core-*/discord_desktop_core/index.js` (`discordptb` / `discordcanary` for PTB / Canary).
+* `<version>` is the version of the installed `Discord.app` (from its `build_info.json`), not the newest `app-*` folder. Discord downloads a new version ahead of time and only switches to it on the next launch.
+* It does not touch `Discord.app`. No App Management or Full Disk Access permission is needed.
+* It does not check for or install Discord updates. Discord updates itself.
+* It keeps `betterdiscord.asar` and the bundled plugin up to date. It closes Discord while it changes files, then reopens it with `open -a`.
 
-Why not inject on macOS:
+**After every Discord update, BetterDiscord disappears until you run the tool again.** Each new Discord version is installed into a new `app-<version>` folder with a stock `index.js`.
 
-* BetterDiscord 1.14+ injects on macOS by editing the app bundle: `Discord.app/Contents/Resources/app.asar` is renamed to `betterdiscord.app.asar`, and `app/index.js` is added to load BetterDiscord first. The official BetterDiscord installer does the same.
-* Discord updates on macOS by replacing the whole `.app` through ShipIt, which removes the injection every time. BetterDiscord 1.14.6 already handles this from inside Discord. After ShipIt installs a new version, a helper script waits for Gatekeeper to accept the unmodified bundle. It then patches the bundle, relaunches Discord, and reverts the patch if Gatekeeper refuses it.
-* An outside tool patching the bundle would run into two problems. Patching before Gatekeeper's first check makes macOS report the app as damaged. And macOS 13+ requires the **App Management** (or Full Disk Access) permission to modify another app's bundle. A command-line tool started by Terminal or launchd usually does not have that permission.
-* Because ShipIt replaces the whole app, the delta-update problem that the Windows flow works around does not exist on macOS. Discord's own updates are left alone.
+When Discord updates itself in the background, the injected `index.js` makes the delta update fail once (`PatchFailed` in Discord's updater log). About an hour later Discord retries with a full download, and the update completes. The tool does not step in.
 
 ### Setup
 
-1. Install Discord into `/Applications` (or `~/Applications`) from [discord.com/download](https://discord.com/download) and open it once.
-2. Run the official [BetterDiscord installer](https://betterdiscord.app) **once**. After that, BetterDiscord re-applies its injection after every Discord update.
-3. Put `BetterDiscordAutoInstaller` in a folder you own, for example `~/Applications/BetterDiscordAutoInstaller/`. `settings.json` is stored next to the binary, so the folder must be writable.
-4. Make the binary executable and clear the download quarantine flag:
+1. Install Discord into `/Applications` (or `~/Applications`) from [discord.com/download](https://discord.com/download) and open it once, so it downloads its modules.
+2. Put `BetterDiscordAutoInstaller` in a folder you own, for example `~/Applications/BetterDiscordAutoInstaller/`. `settings.json` is stored next to the binary, so the folder must be writable.
+3. Make the binary executable and clear the download quarantine flag:
 
    ```bash
    chmod +x ~/Applications/BetterDiscordAutoInstaller/BetterDiscordAutoInstaller
@@ -101,7 +99,10 @@ Why not inject on macOS:
    xattr -d com.apple.quarantine ~/Applications/BetterDiscordAutoInstaller/BetterDiscordAutoInstaller
    ```
 
-5. Run it from Terminal and choose **Option 1**. This writes `~/Library/LaunchAgents/local.BetterDiscordAutoInstaller.plist`, which runs `BetterDiscordAutoInstaller 3` once at every login. Output goes to `~/Library/Logs/BetterDiscordAutoInstaller.log`. macOS may show a "Background Items Added" notification; you can manage the item in **System Settings → General → Login Items**. Option 2 removes the plist.
+4. Run it from Terminal and choose **Option 3**, or run `BetterDiscordAutoInstaller 3` directly. The tool closes Discord, injects BetterDiscord, and reopens Discord.
+5. Whenever BetterDiscord is gone after a Discord update, run it again the same way.
+
+Optional: choose **Option 1** to run the tool at login. This writes `~/Library/LaunchAgents/local.BetterDiscordAutoInstaller.plist`, which runs `BetterDiscordAutoInstaller 3` once at every login. It does not run again when Discord updates while you are logged in. Output goes to `~/Library/Logs/BetterDiscordAutoInstaller.log`. macOS may block or turn off background items like this one; check **System Settings → General → Login Items**. Option 2 removes the plist.
 
 ### Paths used on macOS
 
@@ -110,6 +111,7 @@ Why not inject on macOS:
 | Discord | `/Applications/Discord.app` (falls back to `~/Applications/Discord.app`) |
 | Discord PTB / Canary | set `discord_ptb_installed_path` / `discord_canary_installed_path` in `settings.json`, e.g. `/Applications/Discord PTB.app` |
 | Discord data and updater state | `~/Library/Application Support/discord` (`discordptb`, `discordcanary`) |
+| Discord modules (injection target) | `~/Library/Application Support/discord/app-<version>/modules/discord_desktop_core-*/discord_desktop_core/index.js` |
 | BetterDiscord data and plugins | `~/Library/Application Support/BetterDiscord` |
 | Login item | `~/Library/LaunchAgents/local.BetterDiscordAutoInstaller.plist` |
 
@@ -117,7 +119,6 @@ Why not inject on macOS:
 
 * No automatic Discord install. If Discord is missing, the tool prints the download link and stops.
 * No Discord version check or Discord update handling. Discord and ShipIt update themselves.
-* `use_betterdiscord_ci_releases` has no effect, because the official BetterDiscord loader always loads `betterdiscord.asar`.
 * Starting Discord when it is set to open at login but is not running is Windows-only. Discord registers its macOS login item through a system API that cannot be read reliably from outside.
 * The tool waits for Discord's updater before closing Discord. On macOS it treats Discord as busy in these cases:
   * BetterDiscord's post-update lock (`$TMPDIR/betterdiscord-migrate-<channel>.lock`) exists.
@@ -127,14 +128,18 @@ Why not inject on macOS:
 
   The Windows log-text markers are **not** used on macOS, because the macOS log format has not been checked.
 
-### Not yet verified on a real Mac
+### Tested on a real Mac
 
-The macOS support was built and cross-compiled on Windows. These parts have **not** been tested on a Mac:
+Verified on an Intel Mac (Discord 0.0.422 and 0.0.423):
 
-* launching (`open -a`), quitting (SIGTERM, then force kill after 5 s), and process detection by name (`Discord`, `Discord PTB`, `Discord Canary`),
+* the `discord_desktop_core` injection, and BetterDiscord loading after Discord is fully restarted.
+
+**Not** verified yet:
+
+* Apple Silicon Macs,
+* the tool's own launching (`open -a`), quitting (SIGTERM, then force kill after 5 s), relaunching, and process detection by name (`Discord`, `Discord PTB`, `Discord Canary`),
 * the LaunchAgent running at login,
-* the updater busy detection above (log file name, staging folders, lock path),
-* detection of the BetterDiscord loader in `Discord.app/Contents/Resources/app/index.js`.
+* the updater busy detection above (log file name, staging folders, lock path).
 
 Please open an issue with the console output if something does not work.
 

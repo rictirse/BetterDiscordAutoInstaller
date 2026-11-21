@@ -15,6 +15,10 @@ public sealed class InjectionTests : IDisposable
     private const string StockIndexJs = "module.exports = require('./core.asar');\r\n";
     private static readonly byte[] StockIndexJsBytes = Encoding.UTF8.GetBytes(StockIndexJs);
 
+    // macOS 原廠 discord_desktop_core/index.js（LF 結尾，41 bytes）
+    private const string MacStockIndexJs = "module.exports = require('./core.asar');\n";
+    private static readonly byte[] MacStockIndexJsBytes = Encoding.UTF8.GetBytes(MacStockIndexJs);
+
     // 產生 BD 的 resources\app\index.js 時用的假 Windows 路徑（不會被存取，只用來驗證跳脫後的比對）
     private const string WindowsBdFolder = @"C:\Users\user\AppData\Roaming\BetterDiscord";
 
@@ -63,6 +67,16 @@ public sealed class InjectionTests : IDisposable
     {
         File.WriteAllBytes(Path.Combine(_coreDir, "core.asar"), [0x04, 0x00, 0x00, 0x00]);
         File.WriteAllBytes(_indexJs, StockIndexJsBytes);
+    }
+
+    /// <summary>
+    /// macOS 原廠的 discord_desktop_core：core.asar + LF 結尾的 index.js。
+    /// InjectPatch / RevertInjectionForUpdate 只看 index.js 的內容，所以沿用同一個假 host 結構
+    /// </summary>
+    private void CreateMacStockDesktopCore()
+    {
+        File.WriteAllBytes(Path.Combine(_coreDir, "core.asar"), [0x04, 0x00, 0x00, 0x00]);
+        File.WriteAllBytes(_indexJs, MacStockIndexJsBytes);
     }
 
     /// <summary>
@@ -247,6 +261,61 @@ public sealed class InjectionTests : IDisposable
         Assert.True(File.Exists(ResourcesPath("app", "index.js")));
         Assert.Equal(otherAppAsar, File.ReadAllBytes(ResourcesPath("betterdiscord.app.asar")));
         Assert.False(File.Exists(ResourcesPath("app.asar")));
+    }
+
+    // ── macOS 原廠 index.js（LF）：require 行的換行跟隨原檔 ──
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InjectPatch_OnLfStockIndexJs_PrependsRequireLineWithLfAndKeepsOriginalBytes(bool isCi)
+    {
+        CreateMacStockDesktopCore();
+
+        Assert.True(_service.InjectPatch(_host, isCi));
+
+        var bytes = File.ReadAllBytes(_indexJs);
+        var firstLine = Encoding.UTF8.GetBytes(RequireLine(AsarPath(isCi)) + "\n");
+        Assert.Equal(firstLine, bytes[..firstLine.Length]);
+        Assert.Equal(MacStockIndexJsBytes, bytes[firstLine.Length..]);
+        Assert.DoesNotContain((byte)'\r', bytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RevertInjectionForUpdate_OnLfStockIndexJs_RestoresOriginalBytes(bool isCi)
+    {
+        CreateMacStockDesktopCore();
+        Assert.True(_service.InjectPatch(_host, isCi));
+
+        Assert.True(_service.RevertInjectionForUpdate(_host));
+
+        Assert.Equal(MacStockIndexJsBytes, File.ReadAllBytes(_indexJs));
+    }
+
+    [Fact]
+    public void InjectPatch_OnLfStockIndexJs_Twice_DoesNotAddSecondRequireLine()
+    {
+        CreateMacStockDesktopCore();
+        Assert.True(_service.InjectPatch(_host, isCi: false));
+        var afterFirst = File.ReadAllBytes(_indexJs);
+
+        Assert.True(_service.InjectPatch(_host, isCi: false));
+
+        Assert.Equal(afterFirst, File.ReadAllBytes(_indexJs));
+        Assert.Equal(RequireLine(StableAsar) + "\n" + MacStockIndexJs, File.ReadAllText(_indexJs));
+    }
+
+    [Fact]
+    public void InjectPatch_OnLfStockIndexJs_CiAfterStable_ReplacesRequireLineAndStaysLf()
+    {
+        CreateMacStockDesktopCore();
+        Assert.True(_service.InjectPatch(_host, isCi: false));
+
+        Assert.True(_service.InjectPatch(_host, isCi: true));
+
+        Assert.Equal(RequireLine(CiAsar) + "\n" + MacStockIndexJs, File.ReadAllText(_indexJs));
     }
 
     // ── 偵測 ──

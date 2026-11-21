@@ -106,6 +106,7 @@ public class BetterDiscordService
     /// <summary>
     /// 在 discord_desktop_core\index.js 最前面加上 require 行。
     /// 原本的內容保持 byte 不變，之後才能精準還原成原廠檔案（讓 Discord 的 delta 更新通過 hash 驗證）。
+    /// require 行後面的換行跟隨原檔：Windows 原廠是 CRLF，macOS 原廠是 LF。
     /// </summary>
     public bool InjectPatch(string discordPath, bool isCi)
     {
@@ -118,8 +119,10 @@ public class BetterDiscordService
         }
 
         var indexJs = Path.Combine(coreDir, "index.js");
+        // index.js 不存在時用 Windows 原廠內容（CRLF）；macOS 的 FindDesktopCoreDir 在沒有 index.js 時就回傳 null，不會走到這裡
         string current = File.Exists(indexJs) ? File.ReadAllText(indexJs) : StockIndexJsContent;
-        string patched = GetRequireLine(isCi) + "\r\n" + StripBdRequireLines(current);
+        string newline = current.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        string patched = GetRequireLine(isCi) + newline + StripBdRequireLines(current);
 
         if (patched == current) return true;
 
