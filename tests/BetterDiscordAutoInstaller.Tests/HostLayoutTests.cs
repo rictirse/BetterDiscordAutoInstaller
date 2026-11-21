@@ -109,6 +109,167 @@ public sealed class HostLayoutTests : IDisposable
         Assert.Null(DiscordHostLayout.FindDesktopCoreDir(host));
     }
 
+    // ── FindMacDesktopCoreDir（暫存目錄裡的假 bundle 與假 ~/Library/Application Support） ──
+
+    private string AppSupport => _temp.Combine("Application Support");
+
+    private static string BuildInfo(string releaseChannel, string version) =>
+        $$"""{"releaseChannel":"{{releaseChannel}}","version":"{{version}}"}""";
+
+    /// <summary>假的 .app bundle：只有 Contents/Resources（buildInfoJson 為 null 時不建立 build_info.json）</summary>
+    private string CreateBundle(string? buildInfoJson)
+    {
+        var resources = _temp.CreateDirectory("Applications", "Discord.app", "Contents", "Resources");
+        if (buildInfoJson != null) File.WriteAllText(Path.Combine(resources, "build_info.json"), buildInfoJson);
+        return _temp.Combine("Applications", "Discord.app");
+    }
+
+    /// <summary>在 &lt;userData&gt;/app-&lt;version&gt;/modules 底下建立 discord_desktop_core-N（內容是假的短字串）</summary>
+    private string CreateMacDesktopCore(string userData, string version, int moduleNumber = 1, bool indexJs = true, bool coreAsar = true)
+    {
+        var coreDir = _temp.CreateDirectory(
+            "Application Support", userData, "app-" + version, "modules", $"discord_desktop_core-{moduleNumber}", "discord_desktop_core");
+        if (indexJs) File.WriteAllText(Path.Combine(coreDir, "index.js"), "fake index");
+        if (coreAsar) File.WriteAllText(Path.Combine(coreDir, "core.asar"), "fake core");
+        return coreDir;
+    }
+
+    private string MacCoreDirPath(string userData, string version, int moduleNumber) =>
+        Path.Combine(AppSupport, userData, "app-" + version, "modules", $"discord_desktop_core-{moduleNumber}", "discord_desktop_core");
+
+    [Fact]
+    public void FindMacDesktopCoreDir_UsesBundleVersionNotLatestAppFolder()
+    {
+        var bundle = CreateBundle(BuildInfo("stable", "0.0.423"));
+        CreateMacDesktopCore("discord", "0.0.422");
+        CreateMacDesktopCore("discord", "0.0.423");
+        CreateMacDesktopCore("discord", "0.0.424"); // 已下載好、等下次啟動才切換的新版
+
+        Assert.Equal(
+            MacCoreDirPath("discord", "0.0.423", 1),
+            DiscordHostLayout.FindMacDesktopCoreDir(AppSupport, bundle));
+    }
+
+    [Theory]
+    [InlineData("stable", "discord")]
+    [InlineData("ptb", "discordptb")]
+    [InlineData("canary", "discordcanary")]
+    [InlineData("STABLE", "discord")]
+    [InlineData("PTB", "discordptb")]
+    [InlineData("Canary", "discordcanary")]
+    public void FindMacDesktopCoreDir_MapsReleaseChannelToUserDataFolder(string releaseChannel, string expectedUserData)
+    {
+        var bundle = CreateBundle(BuildInfo(releaseChannel, "0.0.423"));
+        // 三個 edition 都有同版本的模組，必須挑到 releaseChannel 對應的那一個
+        CreateMacDesktopCore("discord", "0.0.423");
+        CreateMacDesktopCore("discordptb", "0.0.423");
+        CreateMacDesktopCore("discordcanary", "0.0.423");
+
+        Assert.Equal(
+            MacCoreDirPath(expectedUserData, "0.0.423", 1),
+            DiscordHostLayout.FindMacDesktopCoreDir(AppSupport, bundle));
+    }
+
+    [Fact]
+    public void FindMacDesktopCoreDir_PicksHighestModuleNumber()
+    {
+        var bundle = CreateBundle(BuildInfo("stable", "0.0.423"));
+        CreateMacDesktopCore("discord", "0.0.423", moduleNumber: 1);
+        CreateMacDesktopCore("discord", "0.0.423", moduleNumber: 2);
+
+        Assert.Equal(
+            MacCoreDirPath("discord", "0.0.423", 2),
+            DiscordHostLayout.FindMacDesktopCoreDir(AppSupport, bundle));
+    }
+
+    [Fact]
+    public void FindMacDesktopCoreDir_WithoutBuildInfo_ReturnsNull()
+    {
+        var bundle = CreateBundle(null);
+        CreateMacDesktopCore("discord", "0.0.423");
+
+        Assert.Null(DiscordHostLayout.FindMacDesktopCoreDir(AppSupport, bundle));
+    }
+
+    [Fact]
+    public void FindMacDesktopCoreDir_WithBrokenBuildInfo_ReturnsNull()
+    {
+        var bundle = CreateBundle("""{"releaseChannel":"stable","version":"0.0.423",""");
+        CreateMacDesktopCore("discord", "0.0.423");
+
+        Assert.Null(DiscordHostLayout.FindMacDesktopCoreDir(AppSupport, bundle));
+    }
+
+    [Theory]
+    [InlineData("""{"releaseChannel":"stable"}""")]
+    [InlineData("""{"releaseChannel":"stable","version":""}""")]
+    [InlineData("""{"releaseChannel":"stable","version":423}""")]
+    [InlineData("""{"version":"0.0.423"}""")]
+    public void FindMacDesktopCoreDir_WithoutVersionOrReleaseChannel_ReturnsNull(string buildInfoJson)
+    {
+        var bundle = CreateBundle(buildInfoJson);
+        CreateMacDesktopCore("discord", "0.0.423");
+
+        Assert.Null(DiscordHostLayout.FindMacDesktopCoreDir(AppSupport, bundle));
+    }
+
+    [Fact]
+    public void FindMacDesktopCoreDir_WithUnknownReleaseChannel_ReturnsNull()
+    {
+        var bundle = CreateBundle(BuildInfo("development", "0.0.423"));
+        CreateMacDesktopCore("discord", "0.0.423");
+
+        Assert.Null(DiscordHostLayout.FindMacDesktopCoreDir(AppSupport, bundle));
+    }
+
+    [Fact]
+    public void FindMacDesktopCoreDir_WithoutAppFolderForBundleVersion_ReturnsNull()
+    {
+        var bundle = CreateBundle(BuildInfo("stable", "0.0.423"));
+        CreateMacDesktopCore("discord", "0.0.422");
+        CreateMacDesktopCore("discord", "0.0.424");
+
+        Assert.Null(DiscordHostLayout.FindMacDesktopCoreDir(AppSupport, bundle));
+    }
+
+    [Fact]
+    public void FindMacDesktopCoreDir_WithoutModules_ReturnsNull()
+    {
+        var bundle = CreateBundle(BuildInfo("stable", "0.0.423"));
+        _temp.CreateDirectory("Application Support", "discord", "app-0.0.423");
+
+        Assert.Null(DiscordHostLayout.FindMacDesktopCoreDir(AppSupport, bundle));
+    }
+
+    [Fact]
+    public void FindMacDesktopCoreDir_WithoutIndexJs_ReturnsNull()
+    {
+        var bundle = CreateBundle(BuildInfo("stable", "0.0.423"));
+        CreateMacDesktopCore("discord", "0.0.423", indexJs: false);
+
+        Assert.Null(DiscordHostLayout.FindMacDesktopCoreDir(AppSupport, bundle));
+    }
+
+    [Fact]
+    public void FindMacDesktopCoreDir_WithoutCoreAsar_ReturnsNull()
+    {
+        var bundle = CreateBundle(BuildInfo("stable", "0.0.423"));
+        CreateMacDesktopCore("discord", "0.0.423", coreAsar: false);
+
+        Assert.Null(DiscordHostLayout.FindMacDesktopCoreDir(AppSupport, bundle));
+    }
+
+    [Fact]
+    public void FindMacDesktopCoreDir_VersionWithPathSeparator_ReturnsNull()
+    {
+        // 若直接拼路徑，discord/app-0.0.423/../../discordptb/app-0.0.423 會跑到 discordptb 的模組
+        var bundle = CreateBundle(BuildInfo("stable", "0.0.423/../../discordptb/app-0.0.423"));
+        _temp.CreateDirectory("Application Support", "discord", "app-0.0.423");
+        CreateMacDesktopCore("discordptb", "0.0.423");
+
+        Assert.Null(DiscordHostLayout.FindMacDesktopCoreDir(AppSupport, bundle));
+    }
+
     // ── IsInsideDirectory（純路徑比對，不碰檔案系統） ──
 
     [Fact]

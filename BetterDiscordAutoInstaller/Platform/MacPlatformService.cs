@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.Versioning;
 using System.Security;
-using System.Text.Json;
 using BetterDiscordAutoInstaller.Models;
 using BetterDiscordAutoInstaller.Utils;
 
@@ -12,29 +11,24 @@ namespace BetterDiscordAutoInstaller.Platform;
 /// macOS：
 ///   - Discord 是 /Applications/Discord.app（或 ~/Applications/Discord.app），PTB / Canary 為 "Discord PTB.app" / "Discord Canary.app"
 ///   - Discord 的使用者資料在 ~/Library/Application Support/discord（discordptb / discordcanary）
+///   - Discord 的模組在 userData/app-&lt;版本&gt;/modules/discord_desktop_core-N/discord_desktop_core（index.js、core.asar）
 ///   - BetterDiscord 資料在 ~/Library/Application Support/BetterDiscord（與 BD 自己的 userData/.. 規則相同）
 ///   - 登入時自動執行用 ~/Library/LaunchAgents 底下的 LaunchAgent plist
 ///
-/// 【為什麼 macOS 上本工具不自己注入 BetterDiscord】
-/// BetterDiscord 1.14+ 在 macOS 的注入方式是修改 Discord.app/Contents/Resources：
-/// 把 app.asar 改名為 betterdiscord.app.asar，再新增 app/index.js 先載入 BD
-/// （BD 官方 Installer 與 BD 原始碼的 scripts/inject.ts 都是這樣做）。本工具不做這件事，原因：
-///   1. Discord 在 macOS 用 ShipIt 整包替換 .app 來更新，每次更新都會把注入洗掉。
-///      BD 1.14.6 的 betterdiscord.asar 已經自己處理：它 hook Discord updater 的 _updateMacOSHostVersion，
-///      在 ShipIt 安裝新版後由一個 /bin/sh 腳本等 Gatekeeper 先接受「未修改」的新 bundle，
-///      再關掉 Discord、patch、重開；Gatekeeper 若拒絕還會自動 revert。這段時機很難從外部可靠地重做。
-///   2. Gatekeeper：新安裝的 bundle 若在第一次啟動被接受之前就被改過，macOS 會判定「已損毀」而拒絕開啟。
-///   3. 「App 管理」權限（macOS 13+）：修改其他 App 的 bundle 需要「App 管理」或「完整磁碟取用權限」。
-///      BD 的腳本是 Discord 的子 process，由 Discord 本身負責所以不受影響；
-///      本工具從終端機或 LaunchAgent 執行時通常沒有這個權限，寫入會失敗（Operation not permitted）。
-///   4. Windows 需要 RevertInjectionForUpdate 是因為 Discord 的 delta 更新會驗證舊檔 hash；
-///      macOS 的 host 更新是整包替換，沒有這個問題，所以本工具也不需要主導 Discord 的更新。
-/// 因此 macOS 上本工具只負責：保持 betterdiscord.asar 與 plugin 為最新版、偵測 BD 是否已注入
-/// （沒有時提示使用者先執行一次官方 Installer），以及更新檔案時關閉並重新開啟 Discord。
+/// 【注入方式：discord_desktop_core，與 Windows 相同】
+/// Discord 新版 updater 在 macOS 也把模組放在使用者資料夾。本工具在 discord_desktop_core 的 index.js
+/// 最前面加一行 require BetterDiscord 的 asar（共用 BetterDiscordService.InjectPatch），Discord 完全重開後 BD 就會載入。
+///   - 這個位置不在 /Applications 裡：不碰 Discord.app，不會影響 Gatekeeper 對 bundle 的檢查，也不需要「App 管理」權限。
+///   - 用 bundle 的 build_info.json 版本找 app-&lt;版本&gt;，不取最新的 app-*：Discord 更新時，新版的 app-* 會先下載好，
+///     等下一次啟動才切換，/Applications 的 bundle 也是那時才變成新版；在那之前 Discord 載入的是 build_info 版本的模組。
+///   - Discord 在背景自己更新時，被注入的 index.js 會讓模組的 delta 更新驗證 hash 失敗一次（PatchFailed）；
+///     updater 約一小時後會改用完整套件更新成功。本工具不介入 Discord 的更新（CanManageDiscordUpdates = false），
+///     所以也不像 Windows 那樣在更新前還原注入。
+///   - Discord 的新版本是新的 app-* 資料夾，裡面是原廠的 index.js，注入會消失，需要再執行一次本工具。
+///   - 已在 Intel Mac 實機確認注入與 BD 載入（Discord 0.0.422、0.0.423）。
 ///
-/// 【尚未在實機 Mac 上驗證】
-///   - Discord macOS 版 updater log 的實際檔名與內容：只用「log 最近有沒有寫入」判斷，不套用 Windows 的 marker
-///   - Discord 新版 updater 在 macOS 的 modules 位置：因此 FindDesktopCoreDir 回傳 null，不做 discord_desktop_core 注入
+/// 【updater 忙碌判斷】
+/// Discord macOS 版 updater log 的內容格式未驗證：只用「log 最近有沒有寫入」判斷，不套用 Windows 的 marker。
 /// </summary>
 [SupportedOSPlatform("macos")]
 public sealed class MacPlatformService : IPlatformService
@@ -65,7 +59,7 @@ public sealed class MacPlatformService : IPlatformService
 
     public string Name => "macOS";
     public bool CanManageDiscordUpdates => false;
-    public bool CanInjectBetterDiscord => false;
+    public bool CanInjectBetterDiscord => true;
 
     public string BetterDiscordFolder => Path.Combine(ApplicationSupport, "BetterDiscord");
 
@@ -109,38 +103,15 @@ public sealed class MacPlatformService : IPlatformService
         return installPath;
     }
 
-    public string GetHostVersionLabel(string installPath) => ReadBuildInfo(installPath).Version ?? "unknown";
+    public string GetHostVersionLabel(string installPath) => DiscordHostLayout.ReadBuildInfo(installPath).Version ?? "unknown";
 
     public Version? GetInstalledVersion(string installPath) =>
-        Version.TryParse(ReadBuildInfo(installPath).Version, out var version) ? version : null;
+        Version.TryParse(DiscordHostLayout.ReadBuildInfo(installPath).Version, out var version) ? version : null;
 
     public string GetResourcesPath(string hostPath) => Path.Combine(hostPath, "Contents", "Resources");
 
-    // macOS 不做 discord_desktop_core 注入（見類別說明）
-    public string? FindDesktopCoreDir(string hostPath) => null;
-
-    /// <summary>
-    /// 讀取 Contents/Resources/build_info.json，例如 {"releaseChannel":"stable","version":"0.0.396"}
-    /// </summary>
-    private static (string? Version, string? ReleaseChannel) ReadBuildInfo(string bundlePath)
-    {
-        try
-        {
-            var path = Path.Combine(bundlePath, "Contents", "Resources", "build_info.json");
-            if (!File.Exists(path)) return (null, null);
-
-            using var doc = JsonDocument.Parse(File.ReadAllText(path));
-            var root = doc.RootElement;
-            string? Get(string name) =>
-                root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
-
-            return (Get("version"), Get("releaseChannel"));
-        }
-        catch
-        {
-            return (null, null);
-        }
-    }
+    // userData/app-<bundle 的版本>/modules 底下的 discord_desktop_core（見類別說明）
+    public string? FindDesktopCoreDir(string hostPath) => DiscordHostLayout.FindMacDesktopCoreDir(ApplicationSupport, hostPath);
 
     // 主程式的 process 名稱與 .app 名稱相同（含空白），helper 是 "Discord Helper (...)"，不會被誤判
     public string GetProcessName(DiscordEdition edition) => GetAppName(edition);
@@ -209,7 +180,7 @@ public sealed class MacPlatformService : IPlatformService
 
         // 1. BD 的 ShipIt 腳本正在重新 patch 更新後的 Discord.app（它會自己關閉、patch、再開啟 Discord，期間不要插手）。
         //    即使 Discord 這時沒在執行也要等，因為腳本馬上會把它開起來
-        string channel = ReadBuildInfo(installPath).ReleaseChannel ?? GetDefaultReleaseChannel(edition);
+        string channel = DiscordHostLayout.ReadBuildInfo(installPath).ReleaseChannel ?? GetDefaultReleaseChannel(edition);
         foreach (var tmp in TempDirs.Value)
         {
             var lockDir = Path.Combine(tmp, $"betterdiscord-migrate-{channel}.lock");
