@@ -163,6 +163,18 @@ dotnet publish BetterDiscordAutoInstaller -c Release -r osx-x64 --self-contained
 
 Use `osx-arm64` for Apple Silicon Macs and `osx-x64` for Intel Macs. The output is in `BetterDiscordAutoInstaller/bin/Release/net10.0/<rid>/publish/`.
 
+### Publishing a release (maintainers)
+
+`scripts/release.ps1` (Windows) and `scripts/release.sh` (macOS / Linux) do the whole release: pull `master`, run the build/test/format checks, publish `win-x64`, `osx-arm64` and `osx-x64`, zip them, push, and create the GitHub release with the zips and your release notes. They need git, the .NET 10 SDK and the [GitHub CLI](https://cli.github.com/) (`gh auth login` first).
+
+```powershell
+.\scripts\release.ps1 -NotesFile notes.md      # add -Draft to review it on GitHub first, or use -DryRun to only build the zips
+```
+
+```bash
+scripts/release.sh --notes notes.md           # --draft / --dry-run work the same way
+```
+
 Release builds are versioned automatically as `1.0.<days since 2026-10-01>.<HHmm>` (for example `1.0.45.1401`), which is also used as the release tag. The app shows the first three parts (`v1.0.45`).
 
 The macOS builds can be cross-compiled from Windows. The .NET 10 SDK ad-hoc signs the macOS binary, which Apple Silicon requires. Copying the binary through a zip made on Windows drops the executable bit, so run the `chmod +x` and `xattr` steps above on the Mac. If macOS still refuses to run it, re-sign it ad hoc on the Mac:
