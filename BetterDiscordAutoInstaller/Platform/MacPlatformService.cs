@@ -215,6 +215,9 @@ public sealed class MacPlatformService : IPlatformService
         return null;
     }
 
+    // macOS 不主導 Discord 更新（CanManageDiscordUpdates = false），log 格式也未驗證，不提供
+    public string? ReadUpdaterLogTail(DiscordEdition edition) => null;
+
     /// <summary>
     /// 找 userData/logs 底下最近寫入的 updater log（Windows 是 Discord_updater_rCURRENT.log，macOS 的檔名未驗證，用萬用字元比對）
     /// </summary>

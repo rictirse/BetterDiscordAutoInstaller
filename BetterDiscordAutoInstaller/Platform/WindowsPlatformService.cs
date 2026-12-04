@@ -174,6 +174,22 @@ public sealed class WindowsPlatformService : IPlatformService
     }
 
     /// <summary>
+    /// updater log 的檔尾（Discord 開著也能讀）；沒有 log 或讀取失敗時回傳 null
+    /// </summary>
+    public string? ReadUpdaterLogTail(DiscordEdition edition)
+    {
+        try
+        {
+            string logPath = GetLogFilePath(edition);
+            return File.Exists(logPath) ? UpdaterLog.ReadTail(logPath, 512 * 1024) : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// 下載 Discord 官方安裝檔至 %temp% 並自動啟動安裝，且等待安裝完成
     /// </summary>
     public async Task<bool> DownloadAndInstallDiscordAsync(HttpClient http)

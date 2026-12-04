@@ -187,4 +187,222 @@ public sealed class UpdaterLogTests
 
         Assert.Null(UpdaterLog.Analyze(log, processStart, processStart.AddMinutes(3)));
     }
+
+    // ── GetLastUpdateCheck ──
+
+    private const string UpdateOptionalFalse = "INFO [updater_client::install]: update_optional: false";
+    private const string UpdateOptionalTrue = "INFO [updater_client::install]: update_optional: true";
+    private const string AllowOptional = "INFO [updater_client::install]: allow_optional_updates: false, manifest required_update state: Some(true)";
+    private const string AlreadyUpToDate = "INFO [updater_client::install]: Already up to date. Nothing to do.";
+    private const string DeterminedOptional = "INFO [updater_client::install]: determined update is optional";
+    private const string NeedsHost = "INFO [updater_client::install]: needs_host, None manifest HostUpdatePackage { host_version: HostVersionTriple(1, 0, 9271), ... }";
+    private const string HostToBeInstalled = "INFO [updater_client::install]: Host to be installed: HostTaskIdentifier { ... }";
+    private const string ModuleToBeInstalled = "INFO [updater_client::install]: Module to be installed: ModuleTaskIdentifier { ... }";
+
+    /// <summary>沒有新版的一次檢查（格式同 Windows 實機）</summary>
+    private static string UpToDateCheck(int secondsAfterBase) =>
+        Line(secondsAfterBase, UpdateStart)
+        + Line(secondsAfterBase, UpdateOptionalFalse)
+        + Line(secondsAfterBase, AllowOptional)
+        + Line(secondsAfterBase, AlreadyUpToDate)
+        + Line(secondsAfterBase, UpdateComplete);
+
+    /// <summary>有新版的一次檢查（host 更新）</summary>
+    private static string UpdateAvailableCheck(int secondsAfterBase) =>
+        Line(secondsAfterBase, UpdateStart)
+        + Line(secondsAfterBase, NeedsHost)
+        + Line(secondsAfterBase, HostToBeInstalled);
+
+    [Fact]
+    public void GetLastUpdateCheck_AlreadyUpToDate_ReturnsUpToDateWithStartTime()
+    {
+        var log = Line(0, LoggingInitialized) + UpToDateCheck(10);
+
+        Assert.Equal((UpdateCheckResult.UpToDate, Local(10)), UpdaterLog.GetLastUpdateCheck(log));
+    }
+
+    [Fact]
+    public void GetLastUpdateCheck_HostUpdate_ReturnsUpdateAvailable()
+    {
+        var log = Line(0, LoggingInitialized) + UpdateAvailableCheck(10);
+
+        Assert.Equal((UpdateCheckResult.UpdateAvailable, Local(10)), UpdaterLog.GetLastUpdateCheck(log));
+    }
+
+    [Theory]
+    [InlineData(NeedsHost)]
+    [InlineData(HostToBeInstalled)]
+    [InlineData(ModuleToBeInstalled)]
+    public void GetLastUpdateCheck_EachUpdateAvailableMarker_ReturnsUpdateAvailable(string resultLine)
+    {
+        var log = Line(0, UpdateStart) + Line(1, resultLine);
+
+        Assert.Equal((UpdateCheckResult.UpdateAvailable, Local(0)), UpdaterLog.GetLastUpdateCheck(log));
+    }
+
+    [Fact]
+    public void GetLastUpdateCheck_UpdateAvailableThenFailed_ReturnsUpdateAvailable()
+    {
+        var log = UpdateAvailableCheck(0) + Line(30, UpdateFailed);
+
+        Assert.Equal((UpdateCheckResult.UpdateAvailable, Local(0)), UpdaterLog.GetLastUpdateCheck(log));
+    }
+
+    [Fact]
+    public void GetLastUpdateCheck_OptionalUpdate_ReturnsUnknown()
+    {
+        var log = Line(0, UpdateStart) + Line(1, UpdateOptionalTrue) + Line(1, DeterminedOptional);
+
+        Assert.Equal((UpdateCheckResult.Unknown, Local(0)), UpdaterLog.GetLastUpdateCheck(log));
+    }
+
+    [Fact]
+    public void GetLastUpdateCheck_EarlierUpdateAvailableLastUpToDate_UsesLastCheck()
+    {
+        var log = Line(0, LoggingInitialized) + UpdateAvailableCheck(10) + Line(40, UpdateFailed) + UpToDateCheck(3610);
+
+        Assert.Equal((UpdateCheckResult.UpToDate, Local(3610)), UpdaterLog.GetLastUpdateCheck(log));
+    }
+
+    [Fact]
+    public void GetLastUpdateCheck_EarlierUpToDateLastUpdateAvailable_UsesLastCheck()
+    {
+        var log = Line(0, LoggingInitialized) + UpToDateCheck(10) + UpdateAvailableCheck(3610);
+
+        Assert.Equal((UpdateCheckResult.UpdateAvailable, Local(3610)), UpdaterLog.GetLastUpdateCheck(log));
+    }
+
+    [Fact]
+    public void GetLastUpdateCheck_LastCheckNotFinished_ReturnsUnknownWithStartTime()
+    {
+        // 前一次是已是最新，但最後一次才剛開始、還沒有結果行 → 不能沿用前一次的結果
+        var log = UpToDateCheck(0) + Line(3600, UpdateStart);
+
+        Assert.Equal((UpdateCheckResult.Unknown, Local(3600)), UpdaterLog.GetLastUpdateCheck(log));
+    }
+
+    [Fact]
+    public void GetLastUpdateCheck_LastCheckInPreviousSession_StillReturnsIt()
+    {
+        // 不限定本次啟動：新 session 還沒開始檢查時，回傳前一個 session 最後一次的檢查
+        var log = Line(0, LoggingInitialized) + UpToDateCheck(10) + Line(7200, LoggingInitialized);
+
+        Assert.Equal((UpdateCheckResult.UpToDate, Local(10)), UpdaterLog.GetLastUpdateCheck(log));
+    }
+
+    [Fact]
+    public void GetLastUpdateCheck_BothUpToDateAndUpdateAvailableLines_PrefersUpdateAvailable()
+    {
+        // 理論上不會同時出現；出現時維持原本主導更新的行為
+        var log = Line(0, UpdateStart) + Line(1, AlreadyUpToDate) + Line(2, ModuleToBeInstalled);
+
+        Assert.Equal((UpdateCheckResult.UpdateAvailable, Local(0)), UpdaterLog.GetLastUpdateCheck(log));
+    }
+
+    [Fact]
+    public void GetLastUpdateCheck_NoUpdateStart_ReturnsUnknownWithoutTime()
+    {
+        var log = Line(0, LoggingInitialized) + Line(1, AlreadyUpToDate) + Line(2, UpdateComplete);
+
+        Assert.Equal((UpdateCheckResult.Unknown, (DateTime?)null), UpdaterLog.GetLastUpdateCheck(log));
+        Assert.Equal((UpdateCheckResult.Unknown, (DateTime?)null), UpdaterLog.GetLastUpdateCheck(""));
+    }
+
+    [Fact]
+    public void GetLastUpdateCheck_UnparsableTimestamp_ReturnsUnknownWithoutTime()
+    {
+        var log = $"[not a timestamp] {UpdateStart}\n" + Line(1, AlreadyUpToDate) + Line(1, UpdateComplete);
+
+        Assert.Equal((UpdateCheckResult.Unknown, (DateTime?)null), UpdaterLog.GetLastUpdateCheck(log));
+    }
+
+    [Theory]
+    [InlineData("+08:00", 8)]
+    [InlineData("-05:00", -5)] // 開發機在 +08:00 時，+08:00 的案例看不出有沒有轉換，多一個不同時區的
+    public void GetLastUpdateCheck_ConvertsTimestampToLocalTime(string offsetText, int offsetHours)
+    {
+        var log = $"[2026-12-04 01:42:52.990000 {offsetText}] {UpdateStart}\n"
+            + $"[2026-12-04 01:42:53.143805 {offsetText}] {AlreadyUpToDate}\n";
+        var expected = new DateTimeOffset(2026, 12, 4, 1, 42, 52, 990, TimeSpan.FromHours(offsetHours));
+
+        var (result, checkedAt) = UpdaterLog.GetLastUpdateCheck(log);
+
+        Assert.Equal(UpdateCheckResult.UpToDate, result);
+        Assert.NotNull(checkedAt);
+        Assert.Equal(expected.LocalDateTime, checkedAt.Value);
+        Assert.Equal(DateTimeKind.Local, checkedAt.Value.Kind);
+        Assert.Equal(expected.UtcDateTime, checkedAt.Value.ToUniversalTime());
+    }
+
+    [Fact]
+    public void GetLastUpdateCheck_WindowsLineEndings_Works()
+    {
+        var log = UpToDateCheck(0).Replace("\n", "\r\n") + UpToDateCheck(3600).Replace("\n", "\r\n");
+
+        Assert.Equal((UpdateCheckResult.UpToDate, Local(3600)), UpdaterLog.GetLastUpdateCheck(log));
+    }
+
+    // ── ShouldDeferToUpdater ──
+    // 邊界：剛好 2 小時前仍算「最近」（含邊界），多 1 tick 就不算；未來方向剛好 5 分鐘也算，多 1 tick 就不算。
+
+    private static readonly DateTime Now = new DateTimeOffset(2026, 12, 4, 10, 0, 0, TimeSpan.FromHours(8)).LocalDateTime;
+
+    [Fact]
+    public void ShouldDeferToUpdater_UpToDate30MinutesAgo_ReturnsTrue()
+    {
+        Assert.True(UpdaterLog.ShouldDeferToUpdater(UpdateCheckResult.UpToDate, Now.AddMinutes(-30), Now));
+    }
+
+    [Fact]
+    public void ShouldDeferToUpdater_UpToDate3HoursAgo_ReturnsFalse()
+    {
+        Assert.False(UpdaterLog.ShouldDeferToUpdater(UpdateCheckResult.UpToDate, Now.AddHours(-3), Now));
+    }
+
+    [Fact]
+    public void ShouldDeferToUpdater_UpToDateWithoutTime_ReturnsFalse()
+    {
+        Assert.False(UpdaterLog.ShouldDeferToUpdater(UpdateCheckResult.UpToDate, null, Now));
+    }
+
+    [Fact]
+    public void ShouldDeferToUpdater_UpdateAvailable5MinutesAgo_ReturnsFalse()
+    {
+        Assert.False(UpdaterLog.ShouldDeferToUpdater(UpdateCheckResult.UpdateAvailable, Now.AddMinutes(-5), Now));
+    }
+
+    [Fact]
+    public void ShouldDeferToUpdater_Unknown_ReturnsFalse()
+    {
+        Assert.False(UpdaterLog.ShouldDeferToUpdater(UpdateCheckResult.Unknown, Now.AddMinutes(-5), Now));
+        Assert.False(UpdaterLog.ShouldDeferToUpdater(UpdateCheckResult.Unknown, null, Now));
+    }
+
+    [Fact]
+    public void ShouldDeferToUpdater_UpToDate10MinutesInFuture_ReturnsFalse()
+    {
+        Assert.False(UpdaterLog.ShouldDeferToUpdater(UpdateCheckResult.UpToDate, Now.AddMinutes(10), Now));
+    }
+
+    [Fact]
+    public void ShouldDeferToUpdater_UpToDateSlightlyInFuture_ReturnsTrue()
+    {
+        Assert.True(UpdaterLog.ShouldDeferToUpdater(UpdateCheckResult.UpToDate, Now.AddMinutes(3), Now));
+    }
+
+    [Fact]
+    public void ShouldDeferToUpdater_ExactlyTwoHoursAgo_IsInclusive()
+    {
+        Assert.Equal(TimeSpan.FromHours(2), UpdaterLog.RecentUpdaterCheckWindow);
+
+        Assert.True(UpdaterLog.ShouldDeferToUpdater(UpdateCheckResult.UpToDate, Now.AddHours(-2), Now));
+        Assert.False(UpdaterLog.ShouldDeferToUpdater(UpdateCheckResult.UpToDate, Now.AddHours(-2).AddTicks(-1), Now));
+    }
+
+    [Fact]
+    public void ShouldDeferToUpdater_ExactlyFiveMinutesInFuture_IsInclusive()
+    {
+        Assert.True(UpdaterLog.ShouldDeferToUpdater(UpdateCheckResult.UpToDate, Now.AddMinutes(5), Now));
+        Assert.False(UpdaterLog.ShouldDeferToUpdater(UpdateCheckResult.UpToDate, Now.AddMinutes(5).AddTicks(1), Now));
+    }
 }
