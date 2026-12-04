@@ -68,6 +68,9 @@ public interface IPlatformService
     /// <summary>Discord 內建 updater 忙碌的原因；閒置時回傳 null</summary>
     string? GetUpdaterBusyReason(DiscordEdition edition, string installPath);
 
+    /// <summary>Discord updater log 的檔尾（最多 512 KB）；沒有 log、讀取失敗或平台不支援時回傳 null。不丟例外</summary>
+    string? ReadUpdaterLogTail(DiscordEdition edition);
+
     // ── 安裝 Discord ──
 
     /// <summary>下載並安裝 Discord。回傳 false 表示無法自動安裝（已提示使用者）</summary>

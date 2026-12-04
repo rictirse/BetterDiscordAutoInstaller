@@ -29,6 +29,7 @@ internal sealed class FakePlatformService(string betterDiscordFolder) : IPlatfor
     public bool IsDiscordAutoStartEnabled(DiscordEdition edition) => throw new NotSupportedException();
     public bool StartDiscordLikeAutoStart(DiscordEdition edition, string installPath) => throw new NotSupportedException();
     public string? GetUpdaterBusyReason(DiscordEdition edition, string installPath) => throw new NotSupportedException();
+    public string? ReadUpdaterLogTail(DiscordEdition edition) => throw new NotSupportedException();
     public Task<bool> DownloadAndInstallDiscordAsync(HttpClient http) => throw new NotSupportedException();
     public string EnableAutostartMenuText => throw new NotSupportedException();
     public string DisableAutostartMenuText => throw new NotSupportedException();

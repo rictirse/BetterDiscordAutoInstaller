@@ -71,6 +71,7 @@ public class DiscordService
     /// <summary>
     /// 比對本地與線上的 Discord 版本。
     /// true = 已是最新版；false = 有新版本；null = 無法判斷（例如開機時網路還沒好），呼叫端不應該因此去動 Discord。
+    /// 線上有新版、但 Discord 自己的 updater 最近剛回報「已是最新」（分批推送還沒推到這台）時也回傳 true，見 UpdaterLog.ShouldDeferToUpdater。
     /// </summary>
     public async Task<bool?> IsDiscordUpToDateAsync(DiscordEdition edition, string parentPath)
     {
@@ -91,7 +92,24 @@ public class DiscordService
             if (localVer != null && Version.TryParse(remoteVersionStr, out var remoteVer))
             {
                 Console.WriteLine($"Checking {edition} version -> Local: {localVer}, Remote: {remoteVer}");
-                return localVer >= remoteVer;
+                if (localVer >= remoteVer) return true;
+
+                // Discord 分批推送：全域 manifest 有新版不代表已經推到這台。
+                // Discord 自己的 updater 最近才說過「已是最新」時就相信它，不要白白關閉、還原注入、重開 Discord
+                string? tail = _platform.ReadUpdaterLogTail(edition);
+                if (tail != null)
+                {
+                    var now = DateTime.Now;
+                    var (result, checkedAt) = UpdaterLog.GetLastUpdateCheck(tail);
+                    if (UpdaterLog.ShouldDeferToUpdater(result, checkedAt, now))
+                    {
+                        int minutesAgo = Math.Max(0, (int)(now - checkedAt!.Value).TotalMinutes);
+                        Console.WriteLine($"{edition}'s own updater reported no update {minutesAgo} min ago (Discord rolls out new versions gradually). Not forcing the update this time.");
+                        return true;
+                    }
+                }
+
+                return false;
             }
         }
         catch (Exception ex)
