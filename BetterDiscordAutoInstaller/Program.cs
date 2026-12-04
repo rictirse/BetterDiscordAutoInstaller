@@ -240,7 +240,9 @@ internal class Program
             Console.WriteLine($"{edition} did not start by itself. Starting it now...");
         }
 
-        StartDiscordForRun(ctx, edition, parentPath);
+        // 已經重開過了：Discord 的啟動指令是非同步的，最後的確認迴圈馬上再檢查時 process 可能還沒出現，不要再開第二次。
+        // 之後若又被 StopOtherEditionsForAsarAsync 關掉，StopDiscordAsync 會把 Relaunch 設回 true
+        if (StartDiscordForRun(ctx, edition, parentPath)) state.Relaunch = false;
     }
 
     /// <summary>自動模式（開機捷徑 / 登入項目）且 Discord 有設定開機自動啟動</summary>
