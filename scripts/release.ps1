@@ -32,6 +32,15 @@ function Invoke-Checked([string]$FailMessage, [scriptblock]$Command) {
     & $Command
     if ($LASTEXITCODE -ne 0) { Die $FailMessage }
 }
+# 安靜執行外部指令，只回傳是否成功。
+# Windows PowerShell 5.1 在 'Stop' 下把外部指令的 stderr 導向時，會變成終止錯誤（NativeCommandError），
+# 所以這裡暫時改成 'Continue'
+function Test-Native([scriptblock]$Command) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & $Command *> $null } finally { $ErrorActionPreference = $prev }
+    return ($LASTEXITCODE -eq 0)
+}
 
 # ── 1. 前置檢查 ──
 foreach ($cmd in 'git', 'dotnet') {
@@ -42,8 +51,7 @@ if (-not $DryRun) {
     if (-not (Test-Path -LiteralPath $NotesFile -PathType Leaf)) { Die "Release notes file not found: $NotesFile" }
     $NotesFile = (Resolve-Path -LiteralPath $NotesFile).Path
     if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Die 'GitHub CLI (gh) not found. Install it with: winget install GitHub.cli' }
-    gh auth status *> $null
-    if ($LASTEXITCODE -ne 0) { Die 'gh is not logged in. Run: gh auth login' }
+    if (-not (Test-Native { gh auth status })) { Die 'gh is not logged in. Run: gh auth login' }
 }
 
 $branch = (git rev-parse --abbrev-ref HEAD).Trim()
@@ -70,8 +78,7 @@ $tag = $version
 Write-Host "Version: $version"
 
 if (-not $DryRun) {
-    gh release view $tag *> $null
-    if ($LASTEXITCODE -eq 0) { Die "Release $tag already exists. Wait a minute and run again (the version includes HHmm)." }
+    if (Test-Native { gh release view $tag }) { Die "Release $tag already exists. Wait a minute and run again (the version includes HHmm)." }
 }
 
 # ── 5. 發布三個平台並打包 ──
