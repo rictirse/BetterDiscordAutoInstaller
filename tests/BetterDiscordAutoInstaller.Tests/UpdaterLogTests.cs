@@ -342,6 +342,87 @@ public sealed class UpdaterLogTests
         Assert.Equal((UpdateCheckResult.UpToDate, Local(3600)), UpdaterLog.GetLastUpdateCheck(log));
     }
 
+    // ── IsHostDownloadInProgress ──
+
+    private const string HostCleanup = "INFO [updater_client::install]: Cleaning up module at path: \"C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Discord\\\\.app-1.0.9273.installing\\\\modules\\\\discord_media-1\"";
+
+    /// <summary>host 更新失敗那次（Starting → needs_host → ... → ERROR Failed）</summary>
+    private static string FailedHostUpdate(int secondsAfterBase) =>
+        Line(secondsAfterBase, UpdateStart)
+        + Line(secondsAfterBase, NeedsHost)
+        + Line(secondsAfterBase, HostToBeInstalled)
+        + Line(secondsAfterBase + 7, HostCleanup)
+        + Line(secondsAfterBase + 7, UpdateFailed);
+
+    private static readonly TimeSpan TenMinutes = TimeSpan.FromMinutes(10);
+
+    [Fact]
+    public void IsHostDownloadInProgress_FailedUpdateAndStaleInstalling_ReturnsFalse()
+    {
+        Assert.False(UpdaterLog.IsHostDownloadInProgress(FailedHostUpdate(0), Now - TenMinutes, Now));
+    }
+
+    [Fact]
+    public void IsHostDownloadInProgress_UnfinishedDownloadAndStaleInstalling_ReturnsTrue()
+    {
+        Assert.True(UpdaterLog.IsHostDownloadInProgress(UpdateAvailableCheck(0), Now - TenMinutes, Now));
+    }
+
+    [Fact]
+    public void IsHostDownloadInProgress_CompletedAndStaleInstalling_ReturnsFalse()
+    {
+        var log = UpdateAvailableCheck(0) + Line(30, UpdateComplete);
+
+        Assert.False(UpdaterLog.IsHostDownloadInProgress(log, Now - TenMinutes, Now));
+    }
+
+    [Fact]
+    public void IsHostDownloadInProgress_FailedButInstallingWrittenRecently_ReturnsTrue()
+    {
+        Assert.True(UpdaterLog.IsHostDownloadInProgress(FailedHostUpdate(0), Now.AddSeconds(-30), Now));
+    }
+
+    [Fact]
+    public void IsHostDownloadInProgress_FailedAndNoInstallingWriteTime_ReturnsFalse()
+    {
+        Assert.False(UpdaterLog.IsHostDownloadInProgress(FailedHostUpdate(0), null, Now));
+    }
+
+    [Fact]
+    public void IsHostDownloadInProgress_NoLogAndNoWriteTime_ReturnsTrue()
+    {
+        Assert.True(UpdaterLog.IsHostDownloadInProgress(null, null, Now));
+    }
+
+    [Fact]
+    public void IsHostDownloadInProgress_LogWithoutUpdateStart_ReturnsFalse()
+    {
+        var log = Line(0, LoggingInitialized) + Line(1, AlreadyUpToDate);
+
+        Assert.False(UpdaterLog.IsHostDownloadInProgress(log, Now - TenMinutes, Now));
+    }
+
+    [Fact]
+    public void IsHostDownloadInProgress_OnlyLastCheckCounts()
+    {
+        var unfinishedThenFailed = UpdateAvailableCheck(0) + FailedHostUpdate(600);
+        var failedThenUnfinished = FailedHostUpdate(0) + UpdateAvailableCheck(600);
+
+        Assert.False(UpdaterLog.IsHostDownloadInProgress(unfinishedThenFailed, Now - TenMinutes, Now));
+        Assert.True(UpdaterLog.IsHostDownloadInProgress(failedThenUnfinished, Now - TenMinutes, Now));
+    }
+
+    [Fact]
+    public void IsHostDownloadInProgress_ActiveWindowBoundaryAndFutureWrite()
+    {
+        Assert.Equal(TimeSpan.FromMinutes(2), UpdaterLog.InstallingActiveWindow);
+        var log = FailedHostUpdate(0);
+
+        Assert.True(UpdaterLog.IsHostDownloadInProgress(log, Now.AddMinutes(-2), Now));
+        Assert.False(UpdaterLog.IsHostDownloadInProgress(log, Now.AddMinutes(-2).AddTicks(-1), Now));
+        Assert.True(UpdaterLog.IsHostDownloadInProgress(log, Now.AddMinutes(1), Now));
+    }
+
     // ── ShouldDeferToUpdater ──
     // 邊界：剛好 2 小時前仍算「最近」（含邊界），多 1 tick 就不算；未來方向剛好 5 分鐘也算，多 1 tick 就不算。
 

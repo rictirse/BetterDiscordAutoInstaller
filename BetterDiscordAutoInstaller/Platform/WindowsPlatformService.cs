@@ -158,9 +158,20 @@ public sealed class WindowsPlatformService : IPlatformService
         string processName = GetProcessName(edition);
         if (!ProcessUtils.IsRunning(processName)) return null;
 
-        // 新版 updater 會先把 host 下載到 ".app-x.x.x.installing"，完成後才改名成 "app-x.x.x"
-        if (Directory.Exists(parentPath) && Directory.EnumerateDirectories(parentPath, ".app-*.installing").Any())
-            return "downloading a new Discord version";
+        // 新版 updater 會先把 host 下載到 ".app-x.x.x.installing"，完成後才改名成 "app-x.x.x"。
+        // 更新失敗時 .installing 會留到下次重試，所以還要看裡面最近有沒有寫入、或 log 是否顯示還沒結束
+        if (TryGetNewestInstallingWrite(parentPath, out var newestInstallingWrite))
+        {
+            string? logTail = null;
+            if (logExists)
+            {
+                try { logTail = UpdaterLog.ReadTail(logPath, 512 * 1024); }
+                catch { logTail = null; }
+            }
+
+            if (UpdaterLog.IsHostDownloadInProgress(logTail, newestInstallingWrite, DateTime.Now))
+                return "downloading a new Discord version";
+        }
 
         DateTime? processStart = ProcessUtils.GetEarliestStartTime(processName);
 
@@ -171,6 +182,51 @@ public sealed class WindowsPlatformService : IPlatformService
         }
 
         return UpdaterLog.Analyze(UpdaterLog.ReadTail(logPath, 512 * 1024), processStart, DateTime.Now);
+    }
+
+    /// <summary>
+    /// 有 ".app-*.installing" 資料夾時回傳 true，newest 為它們（含底下所有檔案與子資料夾）最新的寫入時間；
+    /// 列舉時的 IO／權限例外一律吞掉，取不到時間就是 null。
+    /// </summary>
+    private static bool TryGetNewestInstallingWrite(string parentPath, out DateTime? newest)
+    {
+        newest = null;
+        List<string> dirs;
+        try
+        {
+            if (!Directory.Exists(parentPath)) return false;
+            dirs = Directory.EnumerateDirectories(parentPath, ".app-*.installing").ToList();
+        }
+        catch
+        {
+            return false;
+        }
+        if (dirs.Count == 0) return false;
+
+        DateTime? latest = null;
+        foreach (var dir in dirs)
+        {
+            try
+            {
+                var times = new List<DateTime> { Directory.GetLastWriteTime(dir) };
+                var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
+                foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos("*", options))
+                {
+                    try { times.Add(entry.LastWriteTime); }
+                    catch { /* 單一項目讀不到就略過 */ }
+                }
+                foreach (var t in times)
+                {
+                    if (latest == null || t > latest) latest = t;
+                }
+            }
+            catch
+            {
+                // 列舉失敗：這個資料夾取不到時間就略過
+            }
+        }
+        newest = latest;
+        return true;
     }
 
     /// <summary>

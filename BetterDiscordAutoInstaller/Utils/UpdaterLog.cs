@@ -107,6 +107,33 @@ public static class UpdaterLog
         return age >= -UpdaterCheckFutureTolerance && age <= RecentUpdaterCheckWindow;
     }
 
+    /// <summary>".app-*.installing" 裡最近有寫入的話，視為 Discord 還在下載的時間範圍</summary>
+    internal static readonly TimeSpan InstallingActiveWindow = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// ".app-*.installing" 存在時，判斷 Discord 是否真的還在下載新版。
+    /// 更新失敗時 Discord 會把 .installing 留在原地直到下次重試，不能光憑它存在就一直等。
+    ///   - newestWriteInInstalling 在 now 之前 InstallingActiveWindow（含邊界）內 → true（比 now 晚也算 true：時鐘誤差時寧可多等）
+    ///   - logTail 為 null（沒有 log 或讀不到）→ true（無從判斷，維持保守的行為）
+    ///   - logTail 裡最後一個 "Starting update to latest." 之後沒有結束行（complete / Failed）→ true
+    ///   - 其他（含 log 裡完全沒有 Starting）→ false
+    /// 不限定本次啟動，看整段 tail 的最後一次檢查。
+    /// </summary>
+    internal static bool IsHostDownloadInProgress(string? logTail, DateTime? newestWriteInInstalling, DateTime now)
+    {
+        if (newestWriteInInstalling != null && now - newestWriteInInstalling.Value <= InstallingActiveWindow)
+            return true;
+
+        if (logTail == null) return true;
+
+        int lastStart = logTail.LastIndexOf(UpdateStartMarker, StringComparison.Ordinal);
+        if (lastStart < 0) return false;
+
+        var afterStart = logTail.AsSpan(lastStart + UpdateStartMarker.Length);
+        return !afterStart.Contains(UpdateCompleteMarker, StringComparison.Ordinal)
+            && !afterStart.Contains(UpdateFailedMarker, StringComparison.Ordinal);
+    }
+
     public static string ReadTail(string path, int maxBytes)
     {
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
